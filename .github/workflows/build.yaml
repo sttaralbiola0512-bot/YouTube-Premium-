@@ -1,1 +1,760 @@
-y
+name: Build YT Music App
+
+# Ilagay sa: .github/workflows/build.yaml
+# Buong Android project (Kotlin) ay ginagawa mismo ng workflow na ito.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Generate Android project
+        run: |
+          mkdir -p ytm && cd ytm
+          mkdir -p app/src/main/java/com/sttar/ytmusic
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/values
+
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "YTMusic"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.sttar.ytmusic"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.sttar.ytmusic"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      // signed gamit debug key para ma-install agad
+                      signingConfig = signingConfigs.getByName("debug")
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.12.0")
+              implementation("androidx.appcompat:appcompat:1.6.1")
+              implementation("androidx.media:media:1.7.0")
+              implementation("androidx.webkit:webkit:1.10.0")
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="YT Music"
+                  android:theme="@style/AppTheme"
+                  android:usesCleartextTraffic="false">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".MusicService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaPlayback" />
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+                  <item name="android:statusBarColor">#000000</item>
+                  <item name="android:navigationBarColor">#000000</item>
+                  <item name="android:windowBackground">#000000</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="96dp"
+              android:height="96dp"
+              android:viewportWidth="96"
+              android:viewportHeight="96">
+              <path
+                  android:fillColor="#FF0033"
+                  android:pathData="M48,48 m-44,0 a44,44 0 1,1 88,0 a44,44 0 1,1 -88,0" />
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M38,30 L68,48 L38,66 Z" />
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_notif.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFFFF"
+                  android:pathData="M8,5v14l11,-7z" />
+          </vector>
+          EOF
+
+          # ---------------------------------------------------------------
+          # JS na ini-inject sa YouTube Music page:
+          #  - panatilihing "visible" ang page (para tuloy ang music sa background)
+          #  - ad skipper / hide promos
+          #  - mag-report ng title/artist/artwork/state sa Android notification
+          # ---------------------------------------------------------------
+          cat > app/src/main/assets/inject.js <<'EOF'
+          (function () {
+            if (window.__sttarInit) return;
+            window.__sttarInit = true;
+
+            // 1) Huwag hayaang malaman ng YT na nasa background (para di mag-pause)
+            try {
+              Object.defineProperty(document, 'hidden', { get: function () { return false; }, configurable: true });
+              Object.defineProperty(document, 'webkitHidden', { get: function () { return false; }, configurable: true });
+              Object.defineProperty(document, 'visibilityState', { get: function () { return 'visible'; }, configurable: true });
+            } catch (e) {}
+            ['visibilitychange', 'webkitvisibilitychange', 'blur'].forEach(function (n) {
+              window.addEventListener(n, function (e) { e.stopImmediatePropagation(); }, true);
+              document.addEventListener(n, function (e) { e.stopImmediatePropagation(); }, true);
+            });
+
+            // 2) Hide promos / upsell banners
+            function addCss() {
+              if (document.getElementById('sttar-css')) return;
+              var root = document.head || document.documentElement;
+              if (!root) return;
+              var s = document.createElement('style');
+              s.id = 'sttar-css';
+              s.textContent =
+                'ytmusic-mealbar-promo-renderer,' +
+                'ytmusic-statement-banner-renderer,' +
+                'ytmusic-upsell-dialog-renderer,' +
+                '.ytp-ad-overlay-container,' +
+                '.ytp-ad-module { display: none !important; }';
+              root.appendChild(s);
+            }
+
+            // 3) Ad skipper
+            var mutedByUs = false;
+            function skipAds() {
+              var v = document.querySelector('video');
+              var ad = document.querySelector(
+                '.ad-showing, .ad-interrupting, ytmusic-player[ad-showing], .ytp-ad-player-overlay, .ytp-ad-text'
+              );
+              var skip = document.querySelector(
+                '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button'
+              );
+              if (skip) skip.click();
+
+              if (ad && v) {
+                if (!v.muted) { v.muted = true; mutedByUs = true; }
+                if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.1) {
+                  v.currentTime = v.duration;
+                }
+                v.playbackRate = 16;
+              } else if (v && mutedByUs) {
+                v.muted = false;
+                v.playbackRate = 1;
+                mutedByUs = false;
+              }
+
+              // "Are you still there?" / "Continue watching?" popup
+              var c = document.querySelector(
+                'ytmusic-you-there-renderer button, ytmusic-you-there-renderer #button, yt-confirm-dialog-renderer #confirm-button button'
+              );
+              if (c) c.click();
+            }
+
+            // 4) Report state sa Android (notification: photo, title, artist, next/prev)
+            function report() {
+              try {
+                if (!window.AndroidBridge) return;
+                var v = document.querySelector('video');
+                var t = '', a = '', img = '';
+                var md = navigator.mediaSession && navigator.mediaSession.metadata;
+                if (md) {
+                  t = md.title || '';
+                  a = md.artist || '';
+                  if (md.artwork && md.artwork.length) img = md.artwork[md.artwork.length - 1].src || '';
+                }
+                if (!t) {
+                  var te = document.querySelector('ytmusic-player-bar .title');
+                  if (te) t = te.textContent || '';
+                }
+                if (!a) {
+                  var be = document.querySelector('ytmusic-player-bar .byline');
+                  if (be) a = be.textContent || '';
+                }
+                if (!img) {
+                  var ie = document.querySelector('ytmusic-player-bar img.image, #song-image img');
+                  if (ie) img = ie.src || '';
+                }
+                window.AndroidBridge.update(
+                  String(t).trim(),
+                  String(a).trim(),
+                  String(img),
+                  v ? !v.paused : false,
+                  v ? Math.floor(v.currentTime * 1000) : 0,
+                  (v && isFinite(v.duration)) ? Math.floor(v.duration * 1000) : 0
+                );
+              } catch (e) {}
+            }
+
+            setInterval(skipAds, 400);
+            setInterval(addCss, 2000);
+            setInterval(report, 1000);
+          })();
+          EOF
+
+          # ---------------------------------------------------------------
+          # MainActivity.kt
+          # ---------------------------------------------------------------
+          cat > app/src/main/java/com/sttar/ytmusic/MainActivity.kt <<'EOF'
+          package com.sttar.ytmusic
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.webkit.CookieManager
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebChromeClient
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebResourceResponse
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import androidx.activity.OnBackPressedCallback
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.content.ContextCompat
+          import androidx.webkit.WebViewCompat
+          import androidx.webkit.WebViewFeature
+          import java.io.ByteArrayInputStream
+
+          class MainActivity : AppCompatActivity() {
+
+              private lateinit var web: WebView
+              private var injectJs: String = ""
+
+              private val ua = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+                      "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+              // ---------- Ad blocker (network level) ----------
+              private val blockHosts = listOf(
+                  "doubleclick.net",
+                  "googlesyndication.com",
+                  "googleadservices.com",
+                  "googletagservices.com",
+                  "adservice.google",
+                  "imasdk.googleapis.com",
+                  "ads.youtube.com",
+                  "moatads.com"
+              )
+              private val blockPaths = listOf(
+                  "/pagead/",
+                  "/api/stats/ads",
+                  "/pcs/activeview",
+                  "/ptracking",
+                  "/get_midroll_info"
+              )
+
+              private fun isBlocked(url: String): Boolean {
+                  val u = url.lowercase()
+                  val host = Uri.parse(u).host ?: return false
+                  for (h in blockHosts) if (host.contains(h)) return true
+                  for (p in blockPaths) if (u.contains(p)) return true
+                  return false
+              }
+
+              private fun isAllowedHost(host: String?): Boolean {
+                  if (host == null) return false
+                  return host.endsWith("youtube.com") ||
+                          host.contains("google.") ||
+                          host.endsWith("gstatic.com") ||
+                          host.endsWith("googleusercontent.com") ||
+                          host.endsWith("ytimg.com") ||
+                          host.endsWith("googlevideo.com")
+              }
+
+              inner class JsBridge {
+                  @JavascriptInterface
+                  fun update(title: String, artist: String, art: String, playing: Boolean, pos: Long, dur: Long) {
+                      MusicService.instance?.onState(title, artist, art, playing, pos, dur)
+                  }
+              }
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                  }
+
+                  injectJs = assets.open("inject.js").bufferedReader().use { it.readText() }
+
+                  web = WebView(this)
+                  web.setBackgroundColor(Color.BLACK)
+                  setContentView(web)
+
+                  val s = web.settings
+                  s.javaScriptEnabled = true
+                  s.domStorageEnabled = true
+                  s.mediaPlaybackRequiresUserGesture = false
+                  s.userAgentString = ua
+
+                  val cm = CookieManager.getInstance()
+                  cm.setAcceptCookie(true)
+                  cm.setAcceptThirdPartyCookies(web, true)
+
+                  web.addJavascriptInterface(JsBridge(), "AndroidBridge")
+                  web.webChromeClient = WebChromeClient()
+                  web.webViewClient = object : WebViewClient() {
+                      override fun shouldInterceptRequest(
+                          view: WebView,
+                          request: WebResourceRequest
+                      ): WebResourceResponse? {
+                          if (isBlocked(request.url.toString())) {
+                              return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                          }
+                          return super.shouldInterceptRequest(view, request)
+                      }
+
+                      override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                          val host = request.url.host
+                          if (isAllowedHost(host)) return false
+                          try {
+                              startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                          } catch (e: Exception) { }
+                          return true
+                      }
+
+                      override fun onPageFinished(view: WebView, url: String?) {
+                          view.evaluateJavascript(injectJs, null)
+                      }
+                  }
+
+                  if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                      try {
+                          WebViewCompat.addDocumentStartJavaScript(web, injectJs, setOf("https://music.youtube.com"))
+                      } catch (e: Exception) { }
+                  }
+
+                  PlayerBridge.web = web
+                  ContextCompat.startForegroundService(this, Intent(this, MusicService::class.java))
+
+                  onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                      override fun handleOnBackPressed() {
+                          if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
+                      }
+                  })
+
+                  web.loadUrl("https://music.youtube.com")
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  web.onResume()
+                  PlayerBridge.web = web
+                  if (MusicService.instance == null) {
+                      ContextCompat.startForegroundService(this, Intent(this, MusicService::class.java))
+                  }
+              }
+
+              // Sinadyang walang web.onPause() dito para tuloy ang music sa background
+
+              override fun onDestroy() {
+                  PlayerBridge.web = null
+                  if (isFinishing) {
+                      stopService(Intent(this, MusicService::class.java))
+                  }
+                  web.destroy()
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+          # ---------------------------------------------------------------
+          # MusicService.kt  (foreground service + media notification)
+          # ---------------------------------------------------------------
+          cat > app/src/main/java/com/sttar/ytmusic/MusicService.kt <<'EOF'
+          package com.sttar.ytmusic
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.os.Build
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.os.PowerManager
+          import android.support.v4.media.MediaMetadataCompat
+          import android.support.v4.media.session.MediaSessionCompat
+          import android.support.v4.media.session.PlaybackStateCompat
+          import android.webkit.WebView
+          import androidx.core.app.NotificationCompat
+          import androidx.core.app.ServiceCompat
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          object PlayerBridge {
+              @Volatile var web: WebView? = null
+
+              const val PLAY = "var v=document.querySelector('video');if(v){v.play();}"
+              const val PAUSE = "var v=document.querySelector('video');if(v){v.pause();}"
+              const val NEXT = "var b=document.querySelector('ytmusic-player-bar .next-button');if(b){b.click();}"
+              const val PREV = "var b=document.querySelector('ytmusic-player-bar .previous-button');if(b){b.click();}"
+
+              fun js(code: String) {
+                  val w = web ?: return
+                  w.post { w.evaluateJavascript(code, null) }
+              }
+          }
+
+          class MusicService : Service() {
+
+              companion object {
+                  @Volatile var instance: MusicService? = null
+                  const val CH = "ytm_playback"
+                  const val NID = 7
+                  const val A_PLAY = "com.sttar.ytmusic.PLAY"
+                  const val A_PAUSE = "com.sttar.ytmusic.PAUSE"
+                  const val A_NEXT = "com.sttar.ytmusic.NEXT"
+                  const val A_PREV = "com.sttar.ytmusic.PREV"
+              }
+
+              private lateinit var session: MediaSessionCompat
+              private var wl: PowerManager.WakeLock? = null
+              private val main = Handler(Looper.getMainLooper())
+
+              private var title = ""
+              private var artist = ""
+              private var artUrl = ""
+              private var art: Bitmap? = null
+              private var playing = false
+              private var position = 0L
+              private var duration = 0L
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  instance = this
+                  createChannel()
+
+                  session = MediaSessionCompat(this, "YTMusicSession")
+                  session.setCallback(object : MediaSessionCompat.Callback() {
+                      override fun onPlay() { PlayerBridge.js(PlayerBridge.PLAY) }
+                      override fun onPause() { PlayerBridge.js(PlayerBridge.PAUSE) }
+                      override fun onSkipToNext() { PlayerBridge.js(PlayerBridge.NEXT) }
+                      override fun onSkipToPrevious() { PlayerBridge.js(PlayerBridge.PREV) }
+                      override fun onSeekTo(pos: Long) {
+                          PlayerBridge.js("var v=document.querySelector('video');if(v){v.currentTime=" + (pos / 1000.0) + ";}")
+                      }
+                  })
+                  session.isActive = true
+                  setPlaybackState()
+
+                  ServiceCompat.startForeground(
+                      this, NID, buildNotification(),
+                      ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                  )
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  when (intent?.action) {
+                      A_PLAY -> PlayerBridge.js(PlayerBridge.PLAY)
+                      A_PAUSE -> PlayerBridge.js(PlayerBridge.PAUSE)
+                      A_NEXT -> PlayerBridge.js(PlayerBridge.NEXT)
+                      A_PREV -> PlayerBridge.js(PlayerBridge.PREV)
+                  }
+                  return START_NOT_STICKY
+              }
+
+              override fun onTaskRemoved(rootIntent: Intent?) {
+                  stopSelf()
+                  super.onTaskRemoved(rootIntent)
+              }
+
+              override fun onDestroy() {
+                  wake(false)
+                  session.isActive = false
+                  session.release()
+                  instance = null
+                  super.onDestroy()
+              }
+
+              // Tinatawag galing sa JS (background thread)
+              fun onState(t: String, a: String, u: String, p: Boolean, pos: Long, dur: Long) {
+                  main.post {
+                      val changed = t != title || a != artist || p != playing || u != artUrl
+                      val newArt = u != artUrl
+                      title = t
+                      artist = a
+                      playing = p
+                      position = pos
+                      duration = dur
+                      artUrl = u
+                      if (newArt) {
+                          art = null
+                          loadArt(u)
+                      }
+                      wake(playing)
+                      setPlaybackState()
+                      if (changed) {
+                          setMeta()
+                          notifyNow()
+                      }
+                  }
+              }
+
+              private fun loadArt(url: String) {
+                  if (!url.startsWith("http")) return
+                  Thread {
+                      try {
+                          val hi = url.replace(Regex("=w\\d+-h\\d+[^/]*\\z"), "=w512-h512")
+                          val c = URL(hi).openConnection() as HttpURLConnection
+                          c.connectTimeout = 8000
+                          c.readTimeout = 8000
+                          val bmp = BitmapFactory.decodeStream(c.inputStream)
+                          c.disconnect()
+                          if (bmp != null) {
+                              main.post {
+                                  if (url == artUrl) {
+                                      art = bmp
+                                      setMeta()
+                                      notifyNow()
+                                  }
+                              }
+                          }
+                      } catch (e: Exception) { }
+                  }.start()
+              }
+
+              private fun setMeta() {
+                  val b = MediaMetadataCompat.Builder()
+                      .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                      .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+                      .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, duration)
+                  art?.let { b.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
+                  session.setMetadata(b.build())
+              }
+
+              private fun setPlaybackState() {
+                  val actions = PlaybackStateCompat.ACTION_PLAY or
+                          PlaybackStateCompat.ACTION_PAUSE or
+                          PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                          PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+                          PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                          PlaybackStateCompat.ACTION_SEEK_TO
+                  val st = PlaybackStateCompat.Builder()
+                      .setActions(actions)
+                      .setState(
+                          if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
+                          position,
+                          if (playing) 1f else 0f
+                      )
+                      .build()
+                  session.setPlaybackState(st)
+              }
+
+              private fun wake(on: Boolean) {
+                  if (wl == null) {
+                      wl = (getSystemService(POWER_SERVICE) as PowerManager)
+                          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ytm:play")
+                  }
+                  val l = wl ?: return
+                  if (on && !l.isHeld) l.acquire(6 * 60 * 60 * 1000L)
+                  if (!on && l.isHeld) l.release()
+              }
+
+              private fun createChannel() {
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      val ch = NotificationChannel(CH, "Music playback", NotificationManager.IMPORTANCE_LOW)
+                      ch.setShowBadge(false)
+                      (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(ch)
+                  }
+              }
+
+              private fun act(action: String, code: Int): PendingIntent =
+                  PendingIntent.getService(
+                      this, code,
+                      Intent(this, MusicService::class.java).setAction(action),
+                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+
+              private fun notifyNow() {
+                  (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NID, buildNotification())
+              }
+
+              private fun buildNotification(): Notification {
+                  val open = PendingIntent.getActivity(
+                      this, 0,
+                      Intent(this, MainActivity::class.java)
+                          .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+                  return NotificationCompat.Builder(this, CH)
+                      .setSmallIcon(R.drawable.ic_notif)
+                      .setContentTitle(if (title.isEmpty()) "YT Music" else title)
+                      .setContentText(artist)
+                      .setLargeIcon(art)
+                      .setContentIntent(open)
+                      .setOnlyAlertOnce(true)
+                      .setOngoing(true)
+                      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                      .addAction(android.R.drawable.ic_media_previous, "Previous", act(A_PREV, 1))
+                      .addAction(
+                          if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                          if (playing) "Pause" else "Play",
+                          act(if (playing) A_PAUSE else A_PLAY, 2)
+                      )
+                      .addAction(android.R.drawable.ic_media_next, "Next", act(A_NEXT, 3))
+                      .setStyle(
+                          androidx.media.app.NotificationCompat.MediaStyle()
+                              .setMediaSession(session.sessionToken)
+                              .setShowActionsInCompactView(0, 1, 2)
+                      )
+                      .build()
+              }
+          }
+          EOF
+
+          echo "Project generated:"
+          find . -type f | grep -v '/build/' | sort
+
+      - name: Prepare Android SDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
+
+      - name: Build APK (with retry)
+        working-directory: ytm
+        run: |
+          for i in 1 2 3; do
+            if gradle assembleRelease --no-daemon --stacktrace; then
+              echo "Build OK on attempt $i"
+              exit 0
+            fi
+            echo "Attempt $i failed, retrying in 20s..."
+            sleep 20
+          done
+          echo "Build failed after 3 attempts"
+          exit 1
+
+      - name: Rename APK
+        run: cp ytm/app/build/outputs/apk/release/app-release.apk "YTMusic-build${{ github.run_number }}.apk"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YTMusic-apk
+          path: YTMusic-build${{ github.run_number }}.apk
+
+      - name: Publish to Releases (madaling i-download sa phone)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: YT Music build ${{ github.run_number }}
+          files: YTMusic-build${{ github.run_number }}.apk
